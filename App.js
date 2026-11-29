@@ -1,0 +1,455 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  BackHandler,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
+import * as SplashScreen from 'expo-splash-screen';
+import { useFonts } from 'expo-font';
+import {
+  PlusJakartaSans_400Regular,
+  PlusJakartaSans_500Medium,
+  PlusJakartaSans_600SemiBold,
+  PlusJakartaSans_700Bold,
+  PlusJakartaSans_800ExtraBold,
+} from '@expo-google-fonts/plus-jakarta-sans';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
+
+import { getDatabase } from './src/db/database';
+import { getSetting } from './src/db/financeRepository';
+import { ThemeProvider, useTheme } from './src/theme/ThemeContext';
+import { FinanceProvider, useFinance } from './src/context/FinanceContext';
+import { FONTS, RADII, SPACING } from './src/theme';
+import { initAudio } from './src/utils/sound';
+import {
+  configureNotificationHandler,
+  ensureNotificationSetup,
+  subscribeNotificationResponses,
+  syncScheduledNotifications,
+} from './src/notify';
+import SplashOverlay from './src/components/SplashOverlay';
+import QuickPayModal from './src/components/QuickPayModal';
+import HomeScreen from './src/screens/HomeScreen';
+import WalletsScreen from './src/screens/WalletsScreen';
+import PlanScreen from './src/screens/PlanScreen';
+import ReportsScreen from './src/screens/ReportsScreen';
+import AddModal from './src/screens/AddModal';
+import SimModal from './src/screens/SimModal';
+import SettingsScreen from './src/screens/SettingsScreen';
+
+SplashScreen.preventAutoHideAsync().catch(() => {});
+configureNotificationHandler();
+
+function AppShell() {
+  const { theme } = useTheme();
+  const c = theme.colors;
+  const {
+    creditCards,
+    cardInstallments,
+    loans,
+    subscriptions,
+    notifyPrefs,
+    setScheduledNotifyCount,
+    recordHabitYes,
+  } = useFinance();
+
+  const [activeTab, setActiveTab] = useState('home');
+  const [addModalState, setAddModalState] = useState({
+    visible: false,
+    type: 'expense',
+    walletId: null,
+    draft: null,
+  });
+  const [simVisible, setSimVisible] = useState(false);
+  const [settingsVisible, setSettingsVisible] = useState(false);
+  const [quickPayButton, setQuickPayButton] = useState(null);
+
+  const openAddModal = useCallback(
+    (type = 'expense', walletId = null, draft = null) => {
+      setAddModalState({
+        visible: true,
+        type,
+        walletId,
+        draft,
+      });
+    },
+    []
+  );
+
+  const closeAddModal = useCallback(() => {
+    setAddModalState((prev) => ({
+      ...prev,
+      visible: false,
+      draft: null,
+    }));
+  }, []);
+
+  // Sync scheduled local notifications whenever obligations or preferences change
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const result = await syncScheduledNotifications({
+        creditCards,
+        cardInstallments,
+        loans,
+        subscriptions,
+        prefs: notifyPrefs,
+      });
+      if (active) {
+        setScheduledNotifyCount(result.scheduledCount);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [
+    creditCards,
+    cardInstallments,
+    loans,
+    subscriptions,
+    notifyPrefs,
+    setScheduledNotifyCount,
+  ]);
+
+  // Listen for notification taps and Evet/Hayır habit action buttons
+  useEffect(() => {
+    return subscribeNotificationResponses({
+      onHabitYes: () => {
+        recordHabitYes();
+      },
+      onHabitNo: () => {
+        setActiveTab('home');
+        openAddModal('expense');
+      },
+      onNavigateWallets: () => {
+        setActiveTab('wallets');
+      },
+      onNavigatePlan: () => {
+        setActiveTab('plan');
+      },
+    });
+  }, [recordHabitYes, openAddModal]);
+
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        if (addModalState.visible) {
+          closeAddModal();
+          return true;
+        }
+        if (quickPayButton) {
+          setQuickPayButton(null);
+          return true;
+        }
+        if (simVisible) {
+          setSimVisible(false);
+          return true;
+        }
+        if (settingsVisible) {
+          setSettingsVisible(false);
+          return true;
+        }
+        if (activeTab !== 'home') {
+          setActiveTab('home');
+          return true;
+        }
+        return false;
+      }
+    );
+    return () => subscription.remove();
+  }, [
+    activeTab,
+    addModalState.visible,
+    quickPayButton,
+    simVisible,
+    settingsVisible,
+    closeAddModal,
+  ]);
+
+  const renderScreen = () => {
+    if (activeTab === 'wallets') {
+      return <WalletsScreen onOpenAddModal={openAddModal} />;
+    }
+    if (activeTab === 'plan') {
+      return <PlanScreen onOpenSim={() => setSimVisible(true)} />;
+    }
+    if (activeTab === 'reports') {
+      return (
+        <ReportsScreen
+          onOpenSim={() => setSimVisible(true)}
+          onOpenSettings={() => setSettingsVisible(true)}
+        />
+      );
+    }
+    return (
+      <HomeScreen
+        onOpenAddModal={openAddModal}
+        onNavigateWallets={() => setActiveTab('wallets')}
+        onOpenQuickPay={(btn) => setQuickPayButton(btn)}
+        onOpenSim={() => setSimVisible(true)}
+        onOpenSettings={() => setSettingsVisible(true)}
+      />
+    );
+  };
+
+  return (
+    <SafeAreaView
+      edges={['top', 'left', 'right']}
+      style={[styles.root, { backgroundColor: c.bg }]}
+    >
+      <StatusBar style={theme.statusBarStyle} backgroundColor={c.bg} />
+
+      <View style={styles.contentArea}>{renderScreen()}</View>
+
+      {/* Bottom Tab Bar (4 Tabs + Center FAB) */}
+      <SafeAreaView
+        edges={['bottom']}
+        style={[
+          styles.tabBarContainer,
+          { backgroundColor: c.surface, borderTopColor: c.border },
+        ]}
+      >
+        <View style={styles.tabBar}>
+          <Pressable
+            onPress={() => setActiveTab('home')}
+            style={styles.tabItem}
+          >
+            <MaterialCommunityIcons
+              name={activeTab === 'home' ? 'book-open-variant' : 'book-outline'}
+              size={21}
+              color={activeTab === 'home' ? c.primary : c.textMuted}
+            />
+            <Text
+              style={[
+                styles.tabLabel,
+                { color: activeTab === 'home' ? c.primary : c.textMuted },
+              ]}
+            >
+              Defter
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => setActiveTab('wallets')}
+            style={styles.tabItem}
+          >
+            <MaterialCommunityIcons
+              name={activeTab === 'wallets' ? 'wallet' : 'wallet-outline'}
+              size={21}
+              color={activeTab === 'wallets' ? c.primary : c.textMuted}
+            />
+            <Text
+              style={[
+                styles.tabLabel,
+                { color: activeTab === 'wallets' ? c.primary : c.textMuted },
+              ]}
+            >
+              Cüzdan
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => openAddModal('expense')}
+            accessibilityLabel="Yeni işlem ekle"
+            style={({ pressed }) => [
+              styles.fabButton,
+              {
+                backgroundColor: c.primary,
+                opacity: pressed ? 0.88 : 1,
+              },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="plus"
+              size={26}
+              color={c.textOnAccent}
+            />
+          </Pressable>
+
+          <Pressable
+            onPress={() => setActiveTab('plan')}
+            style={styles.tabItem}
+          >
+            <MaterialCommunityIcons
+              name={
+                activeTab === 'plan'
+                  ? 'credit-card-clock'
+                  : 'credit-card-clock-outline'
+              }
+              size={21}
+              color={activeTab === 'plan' ? c.primary : c.textMuted}
+            />
+            <Text
+              style={[
+                styles.tabLabel,
+                { color: activeTab === 'plan' ? c.primary : c.textMuted },
+              ]}
+            >
+              Plan
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => setActiveTab('reports')}
+            style={styles.tabItem}
+          >
+            <MaterialCommunityIcons
+              name={activeTab === 'reports' ? 'chart-box' : 'chart-box-outline'}
+              size={21}
+              color={activeTab === 'reports' ? c.primary : c.textMuted}
+            />
+            <Text
+              style={[
+                styles.tabLabel,
+                { color: activeTab === 'reports' ? c.primary : c.textMuted },
+              ]}
+            >
+              Rapor
+            </Text>
+          </Pressable>
+        </View>
+      </SafeAreaView>
+
+      <AddModal
+        visible={addModalState.visible}
+        initialType={addModalState.type}
+        initialWalletId={addModalState.walletId}
+        initialDraft={addModalState.draft}
+        onClose={closeAddModal}
+      />
+
+      <QuickPayModal
+        visible={Boolean(quickPayButton)}
+        quickButton={quickPayButton}
+        onClose={() => setQuickPayButton(null)}
+      />
+
+      <SimModal visible={simVisible} onClose={() => setSimVisible(false)} />
+
+      <SettingsScreen
+        visible={settingsVisible}
+        onClose={() => setSettingsVisible(false)}
+      />
+    </SafeAreaView>
+  );
+}
+
+export default function App() {
+  const [fontsLoaded, fontError] = useFonts({
+    'PlusJakartaSans-Regular': PlusJakartaSans_400Regular,
+    'PlusJakartaSans-Medium': PlusJakartaSans_500Medium,
+    'PlusJakartaSans-SemiBold': PlusJakartaSans_600SemiBold,
+    'PlusJakartaSans-Bold': PlusJakartaSans_700Bold,
+    'PlusJakartaSans-ExtraBold': PlusJakartaSans_800ExtraBold,
+    ...MaterialCommunityIcons.font,
+  });
+
+  const [dbReady, setDbReady] = useState(false);
+  const [initialThemeMode, setInitialThemeMode] = useState('dark');
+
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        await getDatabase();
+        const savedTheme = await getSetting('theme_mode', 'dark');
+        if (mounted && (savedTheme === 'light' || savedTheme === 'dark')) {
+          setInitialThemeMode(savedTheme);
+        }
+        await initAudio();
+        await ensureNotificationSetup({ requestPermission: false });
+      } finally {
+        if (mounted) {
+          setDbReady(true);
+        }
+      }
+    })();
+
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const appReady = (fontsLoaded || Boolean(fontError)) && dbReady;
+
+  useEffect(() => {
+    if (appReady) {
+      SplashScreen.hideAsync().catch(() => {});
+    }
+  }, [appReady]);
+
+  if (!appReady) {
+    return (
+      <SafeAreaProvider>
+        <View style={styles.bootContainer}>
+          <SplashOverlay ready={false} />
+        </View>
+      </SafeAreaProvider>
+    );
+  }
+
+  return (
+    <SafeAreaProvider>
+      <ThemeProvider initialMode={initialThemeMode}>
+        <FinanceProvider>
+          <View style={styles.bootContainer}>
+            <AppShell />
+            <SplashOverlay ready />
+          </View>
+        </FinanceProvider>
+      </ThemeProvider>
+    </SafeAreaProvider>
+  );
+}
+
+const styles = StyleSheet.create({
+  bootContainer: {
+    flex: 1,
+    backgroundColor: '#0B101B',
+  },
+  root: {
+    flex: 1,
+  },
+  contentArea: {
+    flex: 1,
+  },
+  tabBarContainer: {
+    borderTopWidth: 1,
+  },
+  tabBar: {
+    height: 62,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    paddingHorizontal: SPACING.sm,
+  },
+  tabItem: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+  },
+  tabLabel: {
+    fontFamily: FONTS.bold,
+    fontSize: 10,
+  },
+  fabButton: {
+    width: 50,
+    height: 50,
+    borderRadius: RADII.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: -18,
+    elevation: 5,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+  },
+});
