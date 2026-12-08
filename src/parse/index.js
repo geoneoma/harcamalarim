@@ -1,4 +1,5 @@
 import { parseAmountToKurus } from '../utils/format';
+import { inferBillType } from '../constants/categories';
 
 const TR_MONTHS = {
   ocak: 0,
@@ -142,8 +143,28 @@ const INCOME_RULES = [
 
 const EXPENSE_RULES = [
   {
+    categoryKey: 'faturalar',
+    keywords: [
+      'fatura',
+      'su faturasi',
+      'elektrik',
+      'dogalgaz',
+      'doğalgaz',
+      'internet',
+      'turkcell',
+      'vodafone',
+      'telekom',
+      'aidat',
+      'telefon',
+      'iski',
+      'aski',
+      'igdas',
+      'enerjisa',
+    ],
+  },
+  {
     categoryKey: 'market',
-    keywords: ['market', 'migros', 'bim', 'a101', 'sok', 'şok', 'carrefour', 'manav', 'bakkal', 'fırın', 'firin', 'ekmek', 'su'],
+    keywords: ['market', 'migros', 'bim', 'a101', 'sok', 'şok', 'carrefour', 'manav', 'bakkal', 'fırın', 'firin', 'ekmek'],
   },
   {
     categoryKey: 'yemek',
@@ -152,10 +173,6 @@ const EXPENSE_RULES = [
   {
     categoryKey: 'ulasim',
     keywords: ['ulasim', 'ulaşım', 'metro', 'otobus', 'otobüs', 'dolmus', 'dolmuş', 'taksi', 'uber', 'marti', 'martı', 'benzin', 'mazot', 'akaryakit', 'akaryakıt', 'otopark', 'istanbulkart', 'bilet', 'ucak', 'uçak', 'tren'],
-  },
-  {
-    categoryKey: 'faturalar',
-    keywords: ['fatura', 'elektrik', 'dogalgaz', 'doğalgaz', 'internet', 'turkcell', 'vodafone', 'telekom', 'aidat', 'telefon'],
   },
   {
     categoryKey: 'ev_kira',
@@ -566,6 +583,11 @@ export function parseTurkishEntry(
     creditCards,
   });
 
+  const billType =
+    type === 'expense' && categoryKey === 'faturalar'
+      ? inferBillType('', normalized, '')
+      : '';
+
   const valid = Boolean(
     amountRes.amountKurus &&
       amountRes.amountKurus > 0 &&
@@ -585,6 +607,7 @@ export function parseTurkishEntry(
     cardName: matchedCard ? matchedCard.name : null,
     installmentCount: matchedCard ? instRes.installmentCount : 1,
     categoryKey,
+    billType,
     title,
     dateIso: dateRes.dateIso,
     dateLabel: dateRes.dateLabel,

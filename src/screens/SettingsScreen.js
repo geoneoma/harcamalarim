@@ -17,7 +17,9 @@ import { useTheme } from '../theme/ThemeContext';
 import { useFinance } from '../context/FinanceContext';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES } from '../constants/categories';
 import {
+  formatDayHeader,
   formatInputFromKurus,
+  formatShortTime,
   formatTRY,
   parseAmountToKurus,
   sanitizeMoneyInput,
@@ -48,8 +50,10 @@ export default function SettingsScreen({ visible, onClose }) {
     soundEnabled,
     hideBalances,
     notifyPrefs,
-    habitStreak,
     scheduledNotifyCount,
+    rpgBridgeLastSyncAt,
+    rpgBridgeSyncing,
+    syncRpgBridgeNow,
     toggleSoundEnabled,
     toggleHideBalances,
     upsertQuickButton,
@@ -221,6 +225,10 @@ export default function SettingsScreen({ visible, onClose }) {
 
   const categoryPool =
     btnType === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+
+  const lastSyncLabel = rpgBridgeLastSyncAt
+    ? `${formatDayHeader(rpgBridgeLastSyncAt)} ${formatShortTime(rpgBridgeLastSyncAt)}`
+    : 'Henüz yok';
 
   return (
     <Modal
@@ -480,10 +488,9 @@ export default function SettingsScreen({ visible, onClose }) {
                       style={[
                         styles.switchSub,
                         { color: c.textMuted },
-                        TABULAR_STYLE,
                       ]}
                     >
-                      Seri: {habitStreak} gün · &ldquo;Bugünkü harcamaları girdin mi?&rdquo;
+                      &ldquo;Bugünkü harcamalarını girdin mi?&rdquo;
                     </Text>
                   </View>
                   <Switch
@@ -761,6 +768,46 @@ export default function SettingsScreen({ visible, onClose }) {
               />
               <Text style={[styles.resetBtnText, { color: c.expense }]}>
                 Her Şeyi Sıfırla
+              </Text>
+            </Pressable>
+          </View>
+
+          {/* Silent RPG Bridge Status */}
+          <View style={styles.rpgBridgeRow}>
+            <View style={styles.rpgBridgeLeft}>
+              <MaterialCommunityIcons
+                name="cloud-sync-outline"
+                size={14}
+                color={c.textMuted}
+              />
+              <Text
+                numberOfLines={1}
+                ellipsizeMode="tail"
+                accessibilityLabel={`RPG Köprüsü: Son Senkronizasyon ${lastSyncLabel}`}
+                style={[
+                  styles.rpgBridgeText,
+                  { color: c.textMuted },
+                  TABULAR_STYLE,
+                ]}
+              >
+                RPG Köprüsü · Son: {lastSyncLabel}
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => syncRpgBridgeNow()}
+              disabled={rpgBridgeSyncing}
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.rpgSyncBtn,
+                {
+                  backgroundColor: c.surfaceElevated,
+                  borderColor: c.borderSubtle,
+                  opacity: rpgBridgeSyncing ? 0.6 : pressed ? 0.8 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.rpgSyncBtnText, { color: c.primary }]}>
+                {rpgBridgeSyncing ? 'Eşitleniyor...' : 'Şimdi Eşitle'}
               </Text>
             </Pressable>
           </View>
@@ -1255,6 +1302,37 @@ const styles = StyleSheet.create({
   resetBtnText: {
     fontFamily: FONTS.bold,
     fontSize: 14,
+  },
+  rpgBridgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.sm,
+    paddingHorizontal: 2,
+    paddingTop: 2,
+  },
+  rpgBridgeLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  rpgBridgeText: {
+    flex: 1,
+    fontFamily: FONTS.medium,
+    fontSize: 11,
+  },
+  rpgSyncBtn: {
+    height: 28,
+    paddingHorizontal: 10,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rpgSyncBtnText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 11,
   },
   modalBackdrop: {
     flex: 1,

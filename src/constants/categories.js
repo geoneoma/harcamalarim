@@ -12,6 +12,14 @@ export const EXPENSE_CATEGORIES = [
   { key: 'diger', label: 'Diğer', icon: 'dots-horizontal-circle-outline' },
 ];
 
+export const BILL_TYPES = [
+  { key: 'su', label: 'Su', icon: 'water-outline', colorKey: 'bank' },
+  { key: 'elektrik', label: 'Elektrik', icon: 'flash-outline', colorKey: 'savings' },
+  { key: 'dogalgaz', label: 'Doğalgaz', icon: 'fire', colorKey: 'mealCard' },
+  { key: 'telefon', label: 'Telefon', icon: 'cellphone', colorKey: 'transfer' },
+  { key: 'internet', label: 'İnternet', icon: 'wifi', colorKey: 'income' },
+];
+
 export const INCOME_CATEGORIES = [
   { key: 'maas', label: 'Maaş', icon: 'briefcase-outline' },
   { key: 'yemek_yukleme', label: 'Yemek Kartı', icon: 'credit-card-plus-outline' },
@@ -46,6 +54,11 @@ for (const item of [...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES]) {
 }
 Object.assign(ALL_CATEGORY_MAP, SYSTEM_CATEGORIES);
 
+const BILL_TYPE_MAP = {};
+for (const bill of BILL_TYPES) {
+  BILL_TYPE_MAP[bill.key] = bill;
+}
+
 export function getCategoryMeta(categoryKey) {
   return (
     ALL_CATEGORY_MAP[categoryKey] || {
@@ -54,4 +67,44 @@ export function getCategoryMeta(categoryKey) {
       icon: 'dots-horizontal-circle-outline',
     }
   );
+}
+
+export function getBillTypeMeta(billKey) {
+  return BILL_TYPE_MAP[billKey] || null;
+}
+
+function foldBillText(value) {
+  return String(value || '')
+    .replace(/İ/g, 'i')
+    .replace(/I/g, 'ı')
+    .toLowerCase()
+    .replace(/ç/g, 'c')
+    .replace(/ğ/g, 'g')
+    .replace(/ı/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ş/g, 's')
+    .replace(/ü/g, 'u');
+}
+
+export function inferBillType(billType, title = '', note = '') {
+  if (billType && BILL_TYPE_MAP[billType]) {
+    return billType;
+  }
+  const combined = foldBillText(`${title} ${note}`);
+  if (/\b(dogalgaz|dogal gaz|igdas|baskentgaz|izmirgaz)\b/.test(combined)) {
+    return 'dogalgaz';
+  }
+  if (/\b(elektrik|enerjisa|ck bogazici|gediz|ayedas|bedas)\b/.test(combined)) {
+    return 'elektrik';
+  }
+  if (/\b(internet|fiber|superonline|turknet|ttnet|kablonet|adsl)\b/.test(combined)) {
+    return 'internet';
+  }
+  if (/\b(telefon|mobil|hat|turkcell|vodafone|avea|gsm)\b/.test(combined)) {
+    return 'telefon';
+  }
+  if (/\b(su|iski|aski|izsu|buski|koski|su faturasi)\b/.test(combined)) {
+    return 'su';
+  }
+  return '';
 }

@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   BackHandler,
   Pressable,
   StyleSheet,
@@ -54,7 +55,6 @@ function AppShell() {
     subscriptions,
     notifyPrefs,
     setScheduledNotifyCount,
-    recordHabitYes,
   } = useFinance();
 
   const [activeTab, setActiveTab] = useState('home');
@@ -67,6 +67,9 @@ function AppShell() {
   const [simVisible, setSimVisible] = useState(false);
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [quickPayButton, setQuickPayButton] = useState(null);
+  const hasOpenOverlayRef = useRef(false);
+  hasOpenOverlayRef.current =
+    settingsVisible || simVisible || Boolean(quickPayButton);
 
   const openAddModal = useCallback(
     (type = 'expense', walletId = null, draft = null) => {
@@ -116,24 +119,49 @@ function AppShell() {
     setScheduledNotifyCount,
   ]);
 
+  const handleHabitNo = useCallback(() => {
+    const wasOverlayOpen = hasOpenOverlayRef.current;
+    setSettingsVisible(false);
+    setSimVisible(false);
+    setQuickPayButton(null);
+    setActiveTab('home');
+    if (wasOverlayOpen) {
+      setTimeout(() => {
+        openAddModal('expense');
+      }, 220);
+    } else {
+      openAddModal('expense');
+    }
+  }, [openAddModal]);
+
   // Listen for notification taps and Evet/Hayır habit action buttons
   useEffect(() => {
     return subscribeNotificationResponses({
-      onHabitYes: () => {
-        recordHabitYes();
-      },
-      onHabitNo: () => {
-        setActiveTab('home');
-        openAddModal('expense');
+      onHabitNo: handleHabitNo,
+      onHabitPrompt: () => {
+        Alert.alert(
+          'Günlük Defter Kontrolü',
+          "Bugünkü harcamalarını Muhasebe Defteri'ne girdin mi?",
+          [
+            { text: 'Evet, kaydettim', style: 'cancel' },
+            { text: 'Hayır, şimdi ekle', onPress: handleHabitNo },
+          ]
+        );
       },
       onNavigateWallets: () => {
+        setSettingsVisible(false);
+        setSimVisible(false);
+        setQuickPayButton(null);
         setActiveTab('wallets');
       },
       onNavigatePlan: () => {
+        setSettingsVisible(false);
+        setSimVisible(false);
+        setQuickPayButton(null);
         setActiveTab('plan');
       },
     });
-  }, [recordHabitYes, openAddModal]);
+  }, [handleHabitNo]);
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener(
@@ -340,6 +368,44 @@ function AppShell() {
   );
 }
 
+class AppErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidCatch(error) {
+    console.log('[App] Render error caught:', error?.message || error);
+  }
+
+  render() {
+    if (this.state.error) {
+      const msg = String(
+        this.state.error?.message || this.state.error || 'Bilinmeyen hata'
+      );
+      return (
+        <View style={styles.errorContainer}>
+          <Text style={styles.errorTitle}>Bir açılış hatası oluştu</Text>
+          <Text style={styles.errorMessage} selectable>
+            {msg}
+          </Text>
+          <Pressable
+            onPress={() => this.setState({ error: null })}
+            style={styles.errorRetryBtn}
+          >
+            <Text style={styles.errorRetryText}>Tekrar Dene</Text>
+          </Pressable>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   const [fontsLoaded, fontError] = useFonts({
     'PlusJakartaSans-Regular': PlusJakartaSans_400Regular,
@@ -364,6 +430,8 @@ export default function App() {
         }
         await initAudio();
         await ensureNotificationSetup({ requestPermission: false });
+      } catch (err) {
+        console.log('[App] Startup init error:', err?.message || err);
       } finally {
         if (mounted) {
           setDbReady(true);
@@ -395,16 +463,18 @@ export default function App() {
   }
 
   return (
-    <SafeAreaProvider>
-      <ThemeProvider initialMode={initialThemeMode}>
-        <FinanceProvider>
-          <View style={styles.bootContainer}>
-            <AppShell />
-            <SplashOverlay ready />
-          </View>
-        </FinanceProvider>
-      </ThemeProvider>
-    </SafeAreaProvider>
+    <AppErrorBoundary>
+      <SafeAreaProvider>
+        <ThemeProvider initialMode={initialThemeMode}>
+          <FinanceProvider>
+            <View style={styles.bootContainer}>
+              <AppShell />
+              <SplashOverlay ready />
+            </View>
+          </FinanceProvider>
+        </ThemeProvider>
+      </SafeAreaProvider>
+    </AppErrorBoundary>
   );
 }
 
@@ -451,5 +521,36 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.25,
     shadowRadius: 6,
+  },
+  errorContainer: {
+    flex: 1,
+    backgroundColor: '#0B101B',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  errorTitle: {
+    color: '#F4F7FB',
+    fontSize: 18,
+    fontWeight: '700',
+    marginBottom: 10,
+    textAlign: 'center',
+  },
+  errorMessage: {
+    color: '#F45B69',
+    fontSize: 13,
+    textAlign: 'center',
+    marginBottom: 20,
+  },
+  errorRetryBtn: {
+    backgroundColor: '#10B981',
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 999,
+  },
+  errorRetryText: {
+    color: '#07130E',
+    fontSize: 14,
+    fontWeight: '700',
   },
 });

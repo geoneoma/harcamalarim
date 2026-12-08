@@ -83,6 +83,7 @@ export async function getRecentTransactions({
        t.wallet_id,
        t.target_wallet_id,
        t.category_key,
+       t.bill_type,
        t.title,
        t.note,
        t.transaction_date,
@@ -135,6 +136,7 @@ export async function addIncomeOrExpense({
   walletId,
   amountKurus,
   categoryKey,
+  billType = '',
   title,
   note = '',
   transactionDate,
@@ -151,6 +153,7 @@ export async function addIncomeOrExpense({
   const txDate = transactionDate || new Date().toISOString();
   const cleanTitle = (title || '').trim() || (type === 'income' ? 'Gelir' : 'Gider');
   const cleanNote = (note || '').trim();
+  const cleanBillType = (billType || '').trim();
 
   await db.withExclusiveTransactionAsync(async (txn) => {
     const wallet = await txn.getFirstAsync(
@@ -163,14 +166,15 @@ export async function addIncomeOrExpense({
 
     await txn.runAsync(
       `INSERT INTO transactions
-        (type, amount_kurus, delta_kurus, wallet_id, target_wallet_id, category_key, title, note, transaction_date)
-       VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+        (type, amount_kurus, delta_kurus, wallet_id, target_wallet_id, category_key, bill_type, title, note, transaction_date)
+       VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
       [
         type,
         amountKurus,
         delta,
         walletId,
         categoryKey || (type === 'income' ? 'diger_gelir' : 'diger'),
+        cleanBillType,
         cleanTitle,
         cleanNote,
         txDate,
@@ -308,6 +312,7 @@ export async function adjustWalletBalance({
 
 export async function deleteTransaction(transactionId) {
   const db = await getDatabase();
+  let deletedMeta = null;
 
   await db.withExclusiveTransactionAsync(async (txn) => {
     const tx = await txn.getFirstAsync(
@@ -320,6 +325,11 @@ export async function deleteTransaction(transactionId) {
     if (!tx) {
       throw new Error('Silinecek işlem bulunamadı.');
     }
+
+    deletedMeta = {
+      walletId: tx.wallet_id,
+      targetWalletId: tx.target_wallet_id,
+    };
 
     if (tx.type === 'transfer') {
       await txn.runAsync(
@@ -347,6 +357,87 @@ export async function deleteTransaction(transactionId) {
 
     await txn.runAsync('DELETE FROM transactions WHERE id = ?', [transactionId]);
   });
+
+  return deletedMeta;
+}
+
+/**
+ * Computes current total TRY balance and current calendar-month net TRY change
+ * across all active TRY savings wallets.
+ */
+export async function getTotalSavingsSummary(now = new Date()) {
+  const db = await getDatabase();
+  const savingsWallets = await db.getAllAsync(
+    `SELECT id, slug, name, type, balance_kurus, currency
+     FROM wallets
+     WHERE is_archived = 0
+       AND (LOWER(type) = 'savings' OR LOWER(slug) = 'savings')
+       AND UPPER(currency) = 'TRY'`
+  );
+
+  let totalSavingsKurus = 0;
+  for (const w of savingsWallets) {
+    totalSavingsKurus += w.balance_kurus || 0;
+  }
+
+  let monthlyNetSavingsKurus = 0;
+
+  if (savingsWallets.length > 0) {
+    const startIso = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      1,
+      0,
+      0,
+      0,
+      0
+    ).toISOString();
+    const endIso = new Date(
+      now.getFullYear(),
+      now.getMonth() + 1,
+      1,
+      0,
+      0,
+      0,
+      0
+    ).toISOString();
+
+    const savingsWalletIds = savingsWallets.map((w) => w.id);
+    const savingsIdSet = new Set(savingsWalletIds);
+    const placeholders = savingsWalletIds.map(() => '?').join(', ');
+
+    const monthlyTxs = await db.getAllAsync(
+      `SELECT type, amount_kurus, delta_kurus, wallet_id, target_wallet_id
+       FROM transactions
+       WHERE transaction_date >= ? AND transaction_date < ?
+         AND (wallet_id IN (${placeholders}) OR target_wallet_id IN (${placeholders}))`,
+      [startIso, endIso, ...savingsWalletIds, ...savingsWalletIds]
+    );
+
+    for (const tx of monthlyTxs) {
+      if (tx.type === 'transfer') {
+        if (savingsIdSet.has(tx.target_wallet_id)) {
+          monthlyNetSavingsKurus += tx.amount_kurus || 0;
+        }
+        if (savingsIdSet.has(tx.wallet_id)) {
+          monthlyNetSavingsKurus -= tx.amount_kurus || 0;
+        }
+      } else if (savingsIdSet.has(tx.wallet_id)) {
+        monthlyNetSavingsKurus += tx.delta_kurus || 0;
+      }
+    }
+  }
+
+  const totalSavingsTRY = Number((totalSavingsKurus / 100).toFixed(2));
+  const monthlyNetSavingsTRY = Number((monthlyNetSavingsKurus / 100).toFixed(2));
+
+  return {
+    totalSavingsTRY,
+    monthlyNetSavingsTRY,
+    totalSavingsKurus,
+    monthlyNetSavingsKurus,
+    walletCount: savingsWallets.length,
+  };
 }
 
 export async function updateWalletScope(walletId, scope) {

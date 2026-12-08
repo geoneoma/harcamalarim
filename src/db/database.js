@@ -77,6 +77,18 @@ export async function seedDefaultQuickButtons(db) {
       askPaymentMethod: 0,
       sortOrder: 5,
     },
+    {
+      slug: 'fatura',
+      label: 'Fatura',
+      icon: 'receipt-text-outline',
+      type: 'expense',
+      amountKurus: 0,
+      categoryKey: 'faturalar',
+      defaultWalletId: bankWallet?.id || null,
+      defaultTargetWalletId: null,
+      askPaymentMethod: 1,
+      sortOrder: 6,
+    },
   ];
 
   for (const btn of defaultQuickButtons) {
@@ -96,6 +108,16 @@ export async function seedDefaultQuickButtons(db) {
         btn.askPaymentMethod,
         btn.sortOrder,
       ]
+    );
+  }
+}
+
+async function ensureColumn(db, tableName, columnName, definitionSql) {
+  const columns = await db.getAllAsync(`PRAGMA table_info(${tableName})`);
+  const exists = columns.some((col) => col.name === columnName);
+  if (!exists) {
+    await db.execAsync(
+      `ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definitionSql}`
     );
   }
 }
@@ -130,6 +152,7 @@ async function initializeSchema(db) {
       wallet_id INTEGER NOT NULL,
       target_wallet_id INTEGER,
       category_key TEXT NOT NULL,
+      bill_type TEXT NOT NULL DEFAULT '',
       title TEXT NOT NULL,
       note TEXT NOT NULL DEFAULT '',
       transaction_date TEXT NOT NULL,
@@ -168,6 +191,7 @@ async function initializeSchema(db) {
       card_id INTEGER NOT NULL,
       title TEXT NOT NULL,
       category_key TEXT NOT NULL DEFAULT 'diger',
+      bill_type TEXT NOT NULL DEFAULT '',
       total_amount_kurus INTEGER NOT NULL CHECK(total_amount_kurus > 0),
       installment_count INTEGER NOT NULL DEFAULT 1,
       purchase_date TEXT NOT NULL,
@@ -252,6 +276,9 @@ async function initializeSchema(db) {
       ON subscriptions(is_active, billing_day);
   `);
 
+  await ensureColumn(db, 'transactions', 'bill_type', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, 'card_transactions', 'bill_type', "TEXT NOT NULL DEFAULT ''");
+
   const defaultWallets = [
     {
       slug: 'bank',
@@ -260,6 +287,7 @@ async function initializeSchema(db) {
       scope: 'shared',
       icon: 'bank-outline',
       colorKey: 'bank',
+      includeInNetWorth: 1,
       sortOrder: 1,
     },
     {
@@ -269,6 +297,7 @@ async function initializeSchema(db) {
       scope: 'shared',
       icon: 'cash',
       colorKey: 'cash',
+      includeInNetWorth: 1,
       sortOrder: 2,
     },
     {
@@ -278,6 +307,7 @@ async function initializeSchema(db) {
       scope: 'shared',
       icon: 'silverware-fork-knife',
       colorKey: 'mealCard',
+      includeInNetWorth: 0,
       sortOrder: 3,
     },
     {
@@ -287,6 +317,7 @@ async function initializeSchema(db) {
       scope: 'shared',
       icon: 'piggy-bank-outline',
       colorKey: 'savings',
+      includeInNetWorth: 1,
       sortOrder: 4,
     },
   ];
@@ -295,7 +326,7 @@ async function initializeSchema(db) {
     await db.runAsync(
       `INSERT OR IGNORE INTO wallets
         (slug, name, type, scope, balance_kurus, currency, icon, color_key, include_in_net_worth, sort_order)
-       VALUES (?, ?, ?, ?, 0, 'TRY', ?, ?, 1, ?)`,
+       VALUES (?, ?, ?, ?, 0, 'TRY', ?, ?, ?, ?)`,
       [
         wallet.slug,
         wallet.name,
@@ -303,22 +334,26 @@ async function initializeSchema(db) {
         wallet.scope,
         wallet.icon,
         wallet.colorKey,
+        wallet.includeInNetWorth,
         wallet.sortOrder,
       ]
     );
   }
+
+  await db.runAsync(
+    "UPDATE wallets SET include_in_net_worth = 0 WHERE slug = 'meal_card' OR type = 'meal_card'"
+  );
 
   const defaultSettings = [
     ['theme_mode', 'dark'],
     ['sound_enabled', '1'],
     ['hide_balances', '0'],
     ['notify_prefs', JSON.stringify(DEFAULT_NOTIFY_PREFS)],
-    ['habit_streak', '0'],
-    ['last_habit_yes_date', ''],
-    ['schema_version', '3'],
+    ['schema_version', '4'],
     ['monthly_budget_limit_kurus', '2500000'],
     ['savings_goal_kurus', '5000000'],
     ['quick_buttons_seeded', '0'],
+    ['rpg_bridge_last_sync_at', ''],
   ];
 
   for (const [key, value] of defaultSettings) {
@@ -329,7 +364,7 @@ async function initializeSchema(db) {
   }
 
   await db.runAsync(
-    "UPDATE app_settings SET value = '3' WHERE key = 'schema_version'"
+    "UPDATE app_settings SET value = '4' WHERE key = 'schema_version'"
   );
 
   const seededRow = await db.getFirstAsync(

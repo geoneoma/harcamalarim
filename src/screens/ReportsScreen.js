@@ -8,11 +8,11 @@ import {
   View,
 } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { FONTS, RADII, SPACING, TABULAR_STYLE } from '../theme';
+import { FONTS, RADII, SPACING, TABULAR_STYLE, getWalletColors } from '../theme';
 import { useTheme } from '../theme/ThemeContext';
 import { useFinance } from '../context/FinanceContext';
 import { getPeriodReport } from '../db/stage2Repository';
-import { getCategoryMeta } from '../constants/categories';
+import { BILL_TYPES, getCategoryMeta } from '../constants/categories';
 import MoneyText from '../components/MoneyText';
 
 const PERIODS = [
@@ -45,6 +45,13 @@ export default function ReportsScreen({ onOpenSim, onOpenSettings }) {
     dailyAvgExpenseKurus: 0,
     categories: [],
     monthlyTrend: [],
+    bills: {
+      totalKurus: 0,
+      otherBillsKurus: 0,
+      paidTypesCount: 0,
+      items: BILL_TYPES.map((bt) => ({ ...bt, totalKurus: 0, count: 0, sharePct: 0 })),
+      monthlyTrend: [],
+    },
   });
 
   const loadReport = useCallback(async () => {
@@ -68,6 +75,14 @@ export default function ReportsScreen({ onOpenSim, onOpenSettings }) {
     }
     return maxVal;
   }, [report.monthlyTrend]);
+
+  const maxBillTrendValue = useMemo(() => {
+    let maxVal = 1;
+    for (const m of report.bills?.monthlyTrend || []) {
+      if (m.totalKurus > maxVal) maxVal = m.totalKurus;
+    }
+    return maxVal;
+  }, [report.bills]);
 
   return (
     <ScrollView
@@ -417,6 +432,176 @@ export default function ReportsScreen({ onOpenSim, onOpenSettings }) {
         )}
       </View>
 
+      {/* Bills Breakdown & Monthly Bill Tracking */}
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: c.surface, borderColor: c.border },
+        ]}
+      >
+        <View style={styles.cardTitleRow}>
+          <View>
+            <Text style={[styles.cardTitle, { color: c.textPrimary }]}>
+              Fatura Takibi
+            </Text>
+            <Text
+              style={[
+                styles.billSubCount,
+                { color: c.textMuted },
+                TABULAR_STYLE,
+              ]}
+            >
+              {report.bills?.paidTypesCount || 0}/{BILL_TYPES.length} fatura
+              kalemi ödendi
+            </Text>
+          </View>
+          <MoneyText
+            kurus={report.bills?.totalKurus || 0}
+            weight="extraBold"
+            style={[styles.billTotalAmount, { color: c.bank }]}
+          />
+        </View>
+
+        {(report.bills?.items || []).map((bill) => {
+          const pal = getWalletColors(theme, bill.colorKey);
+          const hasPaid = bill.totalKurus > 0;
+          return (
+            <View key={bill.key} style={styles.catRow}>
+              <View style={styles.catHeader}>
+                <View style={styles.catLeft}>
+                  <View
+                    style={[
+                      styles.catIconBox,
+                      {
+                        backgroundColor: hasPaid
+                          ? pal.soft
+                          : c.surfaceElevated,
+                      },
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name={bill.icon}
+                      size={16}
+                      color={hasPaid ? pal.color : c.textMuted}
+                    />
+                  </View>
+                  <View>
+                    <Text style={[styles.catName, { color: c.textPrimary }]}>
+                      {bill.label}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.catMeta,
+                        { color: c.textMuted },
+                        TABULAR_STYLE,
+                      ]}
+                    >
+                      {hasPaid
+                        ? `${bill.count} fatura · %${bill.sharePct}`
+                        : 'Bu dönemde ödeme yok'}
+                    </Text>
+                  </View>
+                </View>
+
+                <MoneyText
+                  kurus={bill.totalKurus}
+                  weight="bold"
+                  style={[
+                    styles.catAmount,
+                    { color: hasPaid ? c.textPrimary : c.textMuted },
+                  ]}
+                />
+              </View>
+
+              <View
+                style={[
+                  styles.catTrack,
+                  { backgroundColor: c.surfaceElevated },
+                ]}
+              >
+                <View
+                  style={[
+                    styles.catFill,
+                    {
+                      width: hasPaid
+                        ? `${Math.min(100, Math.max(5, bill.sharePct))}%`
+                        : '0%',
+                      backgroundColor: pal.color,
+                    },
+                  ]}
+                />
+              </View>
+            </View>
+          );
+        })}
+
+        {report.bills?.otherBillsKurus > 0 ? (
+          <View
+            style={[
+              styles.otherBillRow,
+              { borderTopColor: c.borderSubtle },
+            ]}
+          >
+            <Text style={[styles.obLabel, { color: c.textSecondary }]}>
+              Diğer Fatura Kayıtları
+            </Text>
+            <MoneyText
+              kurus={report.bills.otherBillsKurus}
+              weight="bold"
+              style={[styles.obVal, { color: c.textPrimary }]}
+            />
+          </View>
+        ) : null}
+
+        {(report.bills?.monthlyTrend || []).length > 0 ? (
+          <View
+            style={[
+              styles.billTrendWrap,
+              { borderTopColor: c.borderSubtle },
+            ]}
+          >
+            <Text style={[styles.billTrendTitle, { color: c.textSecondary }]}>
+              Son 6 Ay Toplam Fatura
+            </Text>
+            <View style={styles.billTrendBars}>
+              {report.bills.monthlyTrend.map((m) => {
+                const h = Math.max(
+                  4,
+                  Math.round((m.totalKurus / maxBillTrendValue) * 48)
+                );
+                return (
+                  <View key={`bill-m-${m.key}`} style={styles.billTrendCol}>
+                    <View style={styles.billBarSlot}>
+                      <View
+                        style={[
+                          styles.billBar,
+                          {
+                            height: m.totalKurus > 0 ? h : 4,
+                            backgroundColor:
+                              m.totalKurus > 0
+                                ? c.bank
+                                : c.surfaceElevated,
+                          },
+                        ]}
+                      />
+                    </View>
+                    <Text
+                      style={[
+                        styles.chartMonth,
+                        { color: c.textSecondary },
+                        TABULAR_STYLE,
+                      ]}
+                    >
+                      {m.label}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+      </View>
+
       {/* Monthly Fixed Obligations */}
       <View
         style={[
@@ -688,5 +873,49 @@ const styles = StyleSheet.create({
   },
   obVal: {
     fontSize: 14,
+  },
+  billSubCount: {
+    fontFamily: FONTS.medium,
+    fontSize: 11,
+    marginTop: 2,
+  },
+  billTotalAmount: {
+    fontSize: 17,
+  },
+  otherBillRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingTop: SPACING.sm,
+    marginTop: SPACING.xs,
+    borderTopWidth: 1,
+  },
+  billTrendWrap: {
+    marginTop: SPACING.md,
+    paddingTop: SPACING.md,
+    borderTopWidth: 1,
+  },
+  billTrendTitle: {
+    fontFamily: FONTS.bold,
+    fontSize: 12,
+    marginBottom: SPACING.sm,
+  },
+  billTrendBars: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    height: 70,
+  },
+  billTrendCol: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  billBarSlot: {
+    height: 50,
+    justifyContent: 'flex-end',
+  },
+  billBar: {
+    width: 14,
+    borderRadius: 5,
   },
 });

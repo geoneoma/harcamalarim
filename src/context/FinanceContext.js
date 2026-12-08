@@ -4,6 +4,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -42,7 +43,6 @@ import {
   toggleSubscriptionActive,
 } from '../db/stage2Repository';
 import { getCardPeriodSummary } from '../utils/billing';
-import { toLocalDateKey } from '../utils/format';
 import { playFeedbackSound } from '../utils/sound';
 import {
   DEFAULT_NOTIFY_PREFS,
@@ -50,6 +50,10 @@ import {
   ensureNotificationSetup,
   parseNotifyPrefs,
 } from '../notify';
+import {
+  RPG_BRIDGE_LAST_SYNC_KEY,
+  syncSavingsToRpgBridge,
+} from '../services/rpgBridge';
 
 export const FinanceContext = createContext(null);
 
@@ -76,12 +80,64 @@ export function FinanceProvider({ children }) {
 
   // Stage 3 state
   const [notifyPrefs, setNotifyPrefs] = useState(DEFAULT_NOTIFY_PREFS);
-  const [habitStreak, setHabitStreak] = useState(0);
-  const [lastHabitYesDate, setLastHabitYesDate] = useState('');
   const [scheduledNotifyCount, setScheduledNotifyCount] = useState(0);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+
+  // Silent RPG Bridge state
+  const [rpgBridgeLastSyncAt, setRpgBridgeLastSyncAt] = useState('');
+  const [rpgBridgeSyncing, setRpgBridgeSyncing] = useState(false);
+  const hasStartupBridgeSyncedRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const savingsWalletIds = useMemo(() => {
+    const ids = new Set();
+    for (const w of wallets) {
+      if (
+        String(w.type || '').toLowerCase() === 'savings' ||
+        String(w.slug || '').toLowerCase() === 'savings'
+      ) {
+        ids.add(w.id);
+      }
+    }
+    return ids;
+  }, [wallets]);
+
+  const fireSilentRpgSync = useCallback(() => {
+    syncSavingsToRpgBridge()
+      .then((res) => {
+        if (mountedRef.current && res?.ok && res.updatedAt) {
+          setRpgBridgeLastSyncAt(res.updatedAt);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const syncRpgBridgeNow = useCallback(async () => {
+    if (rpgBridgeSyncing) {
+      return { ok: false, skipped: true };
+    }
+    setRpgBridgeSyncing(true);
+    try {
+      const res = await syncSavingsToRpgBridge();
+      if (mountedRef.current && res?.ok && res.updatedAt) {
+        setRpgBridgeLastSyncAt(res.updatedAt);
+      }
+      return res;
+    } finally {
+      if (mountedRef.current) {
+        setRpgBridgeSyncing(false);
+      }
+    }
+  }, [rpgBridgeSyncing]);
 
   const loadData = useCallback(async ({ silent = false } = {}) => {
     if (!silent) {
@@ -123,8 +179,7 @@ export function FinanceProvider({ children }) {
         parseInt(settingsMap.savings_goal_kurus || '5000000', 10) || 5000000
       );
       setNotifyPrefs(parseNotifyPrefs(settingsMap.notify_prefs));
-      setHabitStreak(parseInt(settingsMap.habit_streak || '0', 10) || 0);
-      setLastHabitYesDate(settingsMap.last_habit_yes_date || '');
+      setRpgBridgeLastSyncAt(settingsMap[RPG_BRIDGE_LAST_SYNC_KEY] || '');
 
       setCreditCards(cardRows);
       setCardInstallments(installmentRows);
@@ -141,6 +196,18 @@ export function FinanceProvider({ children }) {
     loadData({ silent: true });
   }, [loadData]);
 
+  // Trigger silent RPG bridge sync once shortly after initial app load
+  useEffect(() => {
+    if (!loading && !hasStartupBridgeSyncedRef.current) {
+      hasStartupBridgeSyncedRef.current = true;
+      const timer = setTimeout(() => {
+        fireSilentRpgSync();
+      }, 1500);
+      return () => clearTimeout(timer);
+    }
+    return undefined;
+  }, [loading, fireSilentRpgSync]);
+
   const refreshData = useCallback(async () => {
     await loadData({ silent: false });
   }, [loadData]);
@@ -150,18 +217,27 @@ export function FinanceProvider({ children }) {
     async (payload) => {
       await addIncomeOrExpense(payload);
       await loadData({ silent: true });
+      if (savingsWalletIds.has(payload?.walletId)) {
+        fireSilentRpgSync();
+      }
       await playFeedbackSound('success', soundEnabled);
     },
-    [loadData, soundEnabled]
+    [loadData, soundEnabled, savingsWalletIds, fireSilentRpgSync]
   );
 
   const createTransfer = useCallback(
     async (payload) => {
       await addTransfer(payload);
       await loadData({ silent: true });
+      if (
+        savingsWalletIds.has(payload?.sourceWalletId) ||
+        savingsWalletIds.has(payload?.targetWalletId)
+      ) {
+        fireSilentRpgSync();
+      }
       await playFeedbackSound('transfer', soundEnabled);
     },
-    [loadData, soundEnabled]
+    [loadData, soundEnabled, savingsWalletIds, fireSilentRpgSync]
   );
 
   const reconcileWalletBalance = useCallback(
@@ -169,20 +245,29 @@ export function FinanceProvider({ children }) {
       const result = await adjustWalletBalance(payload);
       await loadData({ silent: true });
       if (result.changed) {
+        if (savingsWalletIds.has(payload?.walletId)) {
+          fireSilentRpgSync();
+        }
         await playFeedbackSound('success', soundEnabled);
       }
       return result;
     },
-    [loadData, soundEnabled]
+    [loadData, soundEnabled, savingsWalletIds, fireSilentRpgSync]
   );
 
   const removeTransaction = useCallback(
     async (transactionId) => {
-      await deleteTransaction(transactionId);
+      const deleted = await deleteTransaction(transactionId);
       await loadData({ silent: true });
+      if (
+        savingsWalletIds.has(deleted?.walletId) ||
+        savingsWalletIds.has(deleted?.targetWalletId)
+      ) {
+        fireSilentRpgSync();
+      }
       await playFeedbackSound('delete', soundEnabled);
     },
-    [loadData, soundEnabled]
+    [loadData, soundEnabled, savingsWalletIds, fireSilentRpgSync]
   );
 
   const toggleWalletScope = useCallback(
@@ -245,18 +330,24 @@ export function FinanceProvider({ children }) {
     async (payload) => {
       await payCardInstallment(payload);
       await loadData({ silent: true });
+      if (savingsWalletIds.has(payload?.walletId)) {
+        fireSilentRpgSync();
+      }
       await playFeedbackSound('transfer', soundEnabled);
     },
-    [loadData, soundEnabled]
+    [loadData, soundEnabled, savingsWalletIds, fireSilentRpgSync]
   );
 
   const payStatement = useCallback(
     async (payload) => {
       await payCardStatement(payload);
       await loadData({ silent: true });
+      if (savingsWalletIds.has(payload?.walletId)) {
+        fireSilentRpgSync();
+      }
       await playFeedbackSound('transfer', soundEnabled);
     },
-    [loadData, soundEnabled]
+    [loadData, soundEnabled, savingsWalletIds, fireSilentRpgSync]
   );
 
   const removeCardPurchase = useCallback(
@@ -282,9 +373,15 @@ export function FinanceProvider({ children }) {
     async (payload) => {
       await payLoanInstallment(payload);
       await loadData({ silent: true });
+      const resolvedWalletId =
+        payload?.walletId ||
+        loans.find((l) => l.id === payload?.loanId)?.wallet_id;
+      if (savingsWalletIds.has(resolvedWalletId)) {
+        fireSilentRpgSync();
+      }
       await playFeedbackSound('transfer', soundEnabled);
     },
-    [loadData, soundEnabled]
+    [loadData, soundEnabled, loans, savingsWalletIds, fireSilentRpgSync]
   );
 
   const removeLoan = useCallback(
@@ -318,9 +415,20 @@ export function FinanceProvider({ children }) {
     async (payload) => {
       await paySubscriptionForCurrentMonth(payload);
       await loadData({ silent: true });
+      const sub = subscriptions.find((s) => s.id === payload?.subId);
+      const paidByCard =
+        (sub?.payment_method_type === 'card' &&
+          (payload?.cardId || sub?.card_id)) ||
+        Boolean(payload?.cardId);
+      if (!paidByCard) {
+        const resolvedWalletId = payload?.walletId || sub?.wallet_id;
+        if (savingsWalletIds.has(resolvedWalletId)) {
+          fireSilentRpgSync();
+        }
+      }
       await playFeedbackSound('success', soundEnabled);
     },
-    [loadData, soundEnabled]
+    [loadData, soundEnabled, subscriptions, savingsWalletIds, fireSilentRpgSync]
   );
 
   const removeSubscription = useCallback(
@@ -382,27 +490,14 @@ export function FinanceProvider({ children }) {
     [notifyPrefs]
   );
 
-  const recordHabitYes = useCallback(async () => {
-    const todayKey = toLocalDateKey(new Date().toISOString());
-    if (lastHabitYesDate === todayKey) {
-      return;
-    }
-    const nextStreak = habitStreak + 1;
-    setHabitStreak(nextStreak);
-    setLastHabitYesDate(todayKey);
-    await Promise.all([
-      setSetting('habit_streak', nextStreak),
-      setSetting('last_habit_yes_date', todayKey),
-    ]);
-  }, [habitStreak, lastHabitYesDate]);
-
   const resetAllData = useCallback(async () => {
     await resetAllAppData();
     await cancelAllNotifications();
     setScheduledNotifyCount(0);
     await loadData({ silent: true });
+    fireSilentRpgSync();
     await playFeedbackSound('delete', soundEnabled);
-  }, [loadData, soundEnabled]);
+  }, [loadData, soundEnabled, fireSilentRpgSync]);
 
   const derived = useMemo(() => {
     let totalNetWorthKurus = 0;
@@ -411,16 +506,20 @@ export function FinanceProvider({ children }) {
     let positiveAssetsKurus = 0;
 
     for (const w of wallets) {
-      if (w.include_in_net_worth) {
+      const isAssetWallet =
+        Boolean(w.include_in_net_worth) &&
+        w.slug !== 'meal_card' &&
+        w.type !== 'meal_card';
+      if (isAssetWallet) {
         totalNetWorthKurus += w.balance_kurus;
         if (w.scope === 'shared') {
           sharedNetWorthKurus += w.balance_kurus;
         } else {
           personalNetWorthKurus += w.balance_kurus;
         }
-      }
-      if (w.balance_kurus > 0) {
-        positiveAssetsKurus += w.balance_kurus;
+        if (w.balance_kurus > 0) {
+          positiveAssetsKurus += w.balance_kurus;
+        }
       }
     }
 
@@ -496,10 +595,11 @@ export function FinanceProvider({ children }) {
       monthlyBudgetLimitKurus,
       savingsGoalKurus,
       notifyPrefs,
-      habitStreak,
-      lastHabitYesDate,
       scheduledNotifyCount,
       setScheduledNotifyCount,
+      rpgBridgeLastSyncAt,
+      rpgBridgeSyncing,
+      syncRpgBridgeNow,
       ...derived,
       refreshData,
       createIncomeOrExpense,
@@ -526,7 +626,6 @@ export function FinanceProvider({ children }) {
       removeQuickButton,
       updateBudgetGoals,
       updateNotifyPrefs,
-      recordHabitYes,
       resetAllData,
     }),
     [
@@ -545,9 +644,10 @@ export function FinanceProvider({ children }) {
       monthlyBudgetLimitKurus,
       savingsGoalKurus,
       notifyPrefs,
-      habitStreak,
-      lastHabitYesDate,
       scheduledNotifyCount,
+      rpgBridgeLastSyncAt,
+      rpgBridgeSyncing,
+      syncRpgBridgeNow,
       derived,
       refreshData,
       createIncomeOrExpense,
@@ -574,7 +674,6 @@ export function FinanceProvider({ children }) {
       removeQuickButton,
       updateBudgetGoals,
       updateNotifyPrefs,
-      recordHabitYes,
       resetAllData,
     ]
   );

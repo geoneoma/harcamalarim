@@ -122,7 +122,13 @@ export default function HomeScreen({
   const allocationSegments = useMemo(() => {
     if (positiveAssetsKurus <= 0) return [];
     return wallets
-      .filter((w) => w.balance_kurus > 0)
+      .filter(
+        (w) =>
+          Boolean(w.include_in_net_worth) &&
+          w.slug !== 'meal_card' &&
+          w.type !== 'meal_card' &&
+          w.balance_kurus > 0
+      )
       .map((w) => ({
         id: w.id,
         flex: w.balance_kurus / positiveAssetsKurus,
@@ -139,6 +145,7 @@ export default function HomeScreen({
           cardId: parsedDraft.cardId,
           title: parsedDraft.title,
           categoryKey: parsedDraft.categoryKey,
+          billType: parsedDraft.billType || '',
           totalAmountKurus: parsedDraft.amountKurus,
           installmentCount: parsedDraft.installmentCount || 1,
           purchaseDate: parsedDraft.dateIso,
@@ -157,6 +164,7 @@ export default function HomeScreen({
           walletId: parsedDraft.walletId,
           amountKurus: parsedDraft.amountKurus,
           categoryKey: parsedDraft.categoryKey,
+          billType: parsedDraft.billType || '',
           title: parsedDraft.title,
           transactionDate: parsedDraft.dateIso,
         });

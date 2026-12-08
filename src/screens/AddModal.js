@@ -16,7 +16,12 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { FONTS, RADII, SPACING, TABULAR_STYLE, getWalletColors } from '../theme';
 import { useTheme } from '../theme/ThemeContext';
 import { useFinance } from '../context/FinanceContext';
-import { EXPENSE_CATEGORIES, INCOME_CATEGORIES } from '../constants/categories';
+import {
+  BILL_TYPES,
+  EXPENSE_CATEGORIES,
+  INCOME_CATEGORIES,
+  getBillTypeMeta,
+} from '../constants/categories';
 import {
   formatInputFromKurus,
   parseAmountToKurus,
@@ -47,7 +52,14 @@ export default function AddModal({
 }) {
   const { theme } = useTheme();
   const c = theme.colors;
-  const { wallets, createIncomeOrExpense, createTransfer } = useFinance();
+  const {
+    wallets,
+    creditCards,
+    cardSummaryMap,
+    createIncomeOrExpense,
+    createTransfer,
+    createCardPurchase,
+  } = useFinance();
 
   const [mode, setMode] = useState('expense');
   const [amountText, setAmountText] = useState('');
@@ -59,6 +71,11 @@ export default function AddModal({
   const [dateOffset, setDateOffset] = useState(0);
   const [customDateIso, setCustomDateIso] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // Two-step guided flow when expense category === 'faturalar'
+  const [billPaymentChosen, setBillPaymentChosen] = useState(false);
+  const [selectedBillCardId, setSelectedBillCardId] = useState(null);
+  const [selectedBillType, setSelectedBillType] = useState(null);
 
   useEffect(() => {
     if (!visible) return;
@@ -79,13 +96,23 @@ export default function AddModal({
       setCustomDateIso(initialDraft.dateIso || null);
       setSubmitting(false);
 
+      const nextCat =
+        initialDraft.categoryKey ||
+        (draftMode === 'income'
+          ? INCOME_CATEGORIES[0].key
+          : EXPENSE_CATEGORIES[0].key);
       if (draftMode !== 'transfer') {
-        setCategoryKey(
-          initialDraft.categoryKey ||
-            (draftMode === 'income'
-              ? INCOME_CATEGORIES[0].key
-              : EXPENSE_CATEGORIES[0].key)
-        );
+        setCategoryKey(nextCat);
+      }
+
+      if (draftMode === 'expense' && nextCat === 'faturalar') {
+        setBillPaymentChosen(Boolean(initialDraft.walletId || initialDraft.cardId));
+        setSelectedBillCardId(initialDraft.cardId || null);
+        setSelectedBillType(initialDraft.billType || null);
+      } else {
+        setBillPaymentChosen(false);
+        setSelectedBillCardId(null);
+        setSelectedBillType(null);
       }
 
       if (wallets.length > 0) {
@@ -116,6 +143,9 @@ export default function AddModal({
     setDateOffset(0);
     setCustomDateIso(null);
     setSubmitting(false);
+    setBillPaymentChosen(false);
+    setSelectedBillCardId(null);
+    setSelectedBillType(null);
 
     if (nextMode === 'income') {
       setCategoryKey(INCOME_CATEGORIES[0].key);
@@ -136,12 +166,48 @@ export default function AddModal({
 
   const handleModeChange = (nextMode) => {
     setMode(nextMode);
+    setBillPaymentChosen(false);
+    setSelectedBillCardId(null);
+    setSelectedBillType(null);
     if (nextMode === 'income') {
       setCategoryKey(INCOME_CATEGORIES[0].key);
     } else if (nextMode === 'expense') {
       setCategoryKey(EXPENSE_CATEGORIES[0].key);
     }
   };
+
+  const handleSelectCategory = (nextCatKey) => {
+    setCategoryKey(nextCatKey);
+    if (mode === 'expense' && nextCatKey === 'faturalar') {
+      setBillPaymentChosen(false);
+      setSelectedBillCardId(null);
+      setSelectedBillType(null);
+    } else {
+      setBillPaymentChosen(false);
+      setSelectedBillCardId(null);
+      setSelectedBillType(null);
+    }
+  };
+
+  const handleSelectBillWallet = (walletId) => {
+    setSelectedWalletId(walletId);
+    setSelectedBillCardId(null);
+    setBillPaymentChosen(true);
+  };
+
+  const handleSelectBillCard = (cardId) => {
+    setSelectedBillCardId(cardId);
+    setBillPaymentChosen(true);
+  };
+
+  const handleSelectBillType = (billItem) => {
+    setSelectedBillType(billItem.key);
+    if (!title.trim() || BILL_TYPES.some((b) => title === `${b.label} Faturası`)) {
+      setTitle(`${billItem.label} Faturası`);
+    }
+  };
+
+  const isBillFlow = mode === 'expense' && categoryKey === 'faturalar';
 
   const amountKurus = useMemo(
     () => parseAmountToKurus(amountText, { allowNegative: false }),
@@ -205,13 +271,33 @@ export default function AddModal({
     return d.toISOString();
   };
 
+  const billReady =
+    !isBillFlow || (billPaymentChosen && Boolean(selectedBillType));
+
   const handleSubmit = async () => {
     if (!amountKurus || amountKurus <= 0) {
       Alert.alert('Tutar Gerekli', 'Lütfen sıfırdan büyük bir tutar giriniz.');
       return;
     }
 
-    if (!sourceWallet) {
+    if (isBillFlow) {
+      if (!billPaymentChosen) {
+        Alert.alert(
+          'Ödeme Yöntemi Seçin',
+          'Faturayı hangi cüzdan veya kart ile ödediğinizi seçiniz.'
+        );
+        return;
+      }
+      if (!selectedBillType) {
+        Alert.alert(
+          'Fatura Türü Seçin',
+          'Lütfen Su, Elektrik, Doğalgaz, Telefon veya İnternet seçeneklerinden birini seçiniz.'
+        );
+        return;
+      }
+    }
+
+    if (!selectedBillCardId && !sourceWallet) {
       Alert.alert('Cüzdan Seçin', 'Lütfen bir cüzdan seçiniz.');
       return;
     }
@@ -237,14 +323,32 @@ export default function AddModal({
           note,
           transactionDate: txDate,
         });
+      } else if (isBillFlow && selectedBillCardId) {
+        const billMeta = getBillTypeMeta(selectedBillType);
+        await createCardPurchase({
+          cardId: selectedBillCardId,
+          title:
+            title.trim() ||
+            (billMeta ? `${billMeta.label} Faturası` : 'Fatura'),
+          categoryKey: 'faturalar',
+          billType: selectedBillType,
+          totalAmountKurus: amountKurus,
+          installmentCount: 1,
+          purchaseDate: txDate,
+          note,
+        });
       } else {
         const selectedCat = categories.find((cat) => cat.key === categoryKey);
+        const billMeta = isBillFlow ? getBillTypeMeta(selectedBillType) : null;
         await createIncomeOrExpense({
           type: mode,
           walletId: sourceWallet.id,
           amountKurus,
           categoryKey,
-          title: title.trim() || selectedCat?.label || '',
+          billType: isBillFlow ? selectedBillType : '',
+          title:
+            title.trim() ||
+            (billMeta ? `${billMeta.label} Faturası` : selectedCat?.label || ''),
           note,
           transactionDate: txDate,
         });
@@ -424,7 +528,259 @@ export default function AddModal({
               </ScrollView>
             </View>
 
-            {/* Wallet Selection */}
+            {/* Category Grid (Income/Expense) */}
+            {mode !== 'transfer' ? (
+              <View style={styles.section}>
+                <Text style={[styles.label, { color: c.textSecondary }]}>
+                  Kategori
+                </Text>
+                <View style={styles.catGrid}>
+                  {categories.map((cat) => {
+                    const selected = categoryKey === cat.key;
+                    return (
+                      <Pressable
+                        key={cat.key}
+                        onPress={() => handleSelectCategory(cat.key)}
+                        style={[
+                          styles.catChip,
+                          {
+                            backgroundColor: selected
+                              ? mode === 'income'
+                                ? c.incomeSoft
+                                : c.expenseSoft
+                              : c.surface,
+                            borderColor: selected ? activeAccent : c.border,
+                          },
+                        ]}
+                      >
+                        <MaterialCommunityIcons
+                          name={cat.icon}
+                          size={18}
+                          color={selected ? activeAccent : c.textSecondary}
+                        />
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.catText,
+                            {
+                              color: selected ? c.textPrimary : c.textSecondary,
+                            },
+                          ]}
+                        >
+                          {cat.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : null}
+
+            {/* Guided Two-Step Flow for Faturalar: Step 1 Ödeme Yöntemi -> Step 2 Ne Faturası? */}
+            {isBillFlow ? (
+              <View
+                style={[
+                  styles.billFlowCard,
+                  { backgroundColor: c.surface, borderColor: c.expense },
+                ]}
+              >
+                <View style={styles.billStepHeader}>
+                  <View
+                    style={[
+                      styles.stepBadge,
+                      { backgroundColor: c.expenseSoft },
+                    ]}
+                  >
+                    <Text style={[styles.stepBadgeText, { color: c.expense }]}>
+                      1
+                    </Text>
+                  </View>
+                  <Text style={[styles.billStepTitle, { color: c.textPrimary }]}>
+                    Ödeme Yöntemi Seçin
+                  </Text>
+                </View>
+
+                <View style={styles.walletGrid}>
+                  {wallets.map((w) => {
+                    const selected =
+                      billPaymentChosen &&
+                      !selectedBillCardId &&
+                      sourceWallet?.id === w.id;
+                    const palette = getWalletColors(theme, w.color_key);
+                    return (
+                      <Pressable
+                        key={`bill-w-${w.id}`}
+                        onPress={() => handleSelectBillWallet(w.id)}
+                        style={[
+                          styles.walletChoice,
+                          {
+                            backgroundColor: selected
+                              ? palette.soft
+                              : c.surfaceElevated,
+                            borderColor: selected
+                              ? palette.color
+                              : c.borderSubtle,
+                          },
+                        ]}
+                      >
+                        <View style={styles.walletChoiceTop}>
+                          <MaterialCommunityIcons
+                            name={w.icon}
+                            size={16}
+                            color={palette.color}
+                          />
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              styles.walletChoiceName,
+                              { color: c.textPrimary },
+                            ]}
+                          >
+                            {w.name}
+                          </Text>
+                        </View>
+                        <MoneyText
+                          kurus={w.balance_kurus}
+                          weight="semiBold"
+                          style={[
+                            styles.walletChoiceBalance,
+                            { color: c.textSecondary },
+                          ]}
+                        />
+                      </Pressable>
+                    );
+                  })}
+
+                  {creditCards.map((card) => {
+                    const selected =
+                      billPaymentChosen && selectedBillCardId === card.id;
+                    const palette = getWalletColors(theme, card.color_key);
+                    const avail =
+                      cardSummaryMap[card.id]?.availableLimitKurus ??
+                      card.credit_limit_kurus;
+                    return (
+                      <Pressable
+                        key={`bill-c-${card.id}`}
+                        onPress={() => handleSelectBillCard(card.id)}
+                        style={[
+                          styles.walletChoice,
+                          {
+                            backgroundColor: selected
+                              ? palette.soft
+                              : c.surfaceElevated,
+                            borderColor: selected
+                              ? palette.color
+                              : c.borderSubtle,
+                          },
+                        ]}
+                      >
+                        <View style={styles.walletChoiceTop}>
+                          <MaterialCommunityIcons
+                            name="credit-card-outline"
+                            size={16}
+                            color={palette.color}
+                          />
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              styles.walletChoiceName,
+                              { color: c.textPrimary },
+                            ]}
+                          >
+                            {card.name}
+                          </Text>
+                        </View>
+                        <MoneyText
+                          kurus={avail}
+                          weight="semiBold"
+                          style={[
+                            styles.walletChoiceBalance,
+                            { color: c.safe },
+                          ]}
+                        />
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                {billPaymentChosen ? (
+                  <View
+                    style={[
+                      styles.billStep2Wrap,
+                      { borderTopColor: c.borderSubtle },
+                    ]}
+                  >
+                    <View style={styles.billStepHeader}>
+                      <View
+                        style={[
+                          styles.stepBadge,
+                          { backgroundColor: c.incomeSoft },
+                        ]}
+                      >
+                        <Text
+                          style={[styles.stepBadgeText, { color: c.income }]}
+                        >
+                          2
+                        </Text>
+                      </View>
+                      <Text
+                        style={[styles.billStepTitle, { color: c.textPrimary }]}
+                      >
+                        Ne Faturası?
+                      </Text>
+                    </View>
+
+                    <View style={styles.billTypesGrid}>
+                      {BILL_TYPES.map((bt) => {
+                        const selected = selectedBillType === bt.key;
+                        const palette = getWalletColors(theme, bt.colorKey);
+                        return (
+                          <Pressable
+                            key={bt.key}
+                            onPress={() => handleSelectBillType(bt)}
+                            style={[
+                              styles.billTypeChip,
+                              {
+                                backgroundColor: selected
+                                  ? palette.soft
+                                  : c.surfaceElevated,
+                                borderColor: selected
+                                  ? palette.color
+                                  : c.borderSubtle,
+                              },
+                            ]}
+                          >
+                            <MaterialCommunityIcons
+                              name={bt.icon}
+                              size={18}
+                              color={palette.color}
+                            />
+                            <Text
+                              style={[
+                                styles.billTypeLabel,
+                                {
+                                  color: selected
+                                    ? c.textPrimary
+                                    : c.textSecondary,
+                                },
+                              ]}
+                            >
+                              {bt.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                ) : (
+                  <Text style={[styles.billHint, { color: c.textMuted }]}>
+                    Önce ödeme yöntemini seçin, ardından fatura türü sorulacaktır.
+                  </Text>
+                )}
+              </View>
+            ) : null}
+
+            {/* Standard Wallet Selection (Transfers or non-bill Income/Expense) */}
             {mode === 'transfer' ? (
               <View style={styles.section}>
                 <View style={styles.transferHeader}>
@@ -555,7 +911,6 @@ export default function AddModal({
                   })}
                 </View>
 
-                {/* Live Transfer Preview */}
                 {sourceWallet && targetWallet && amountKurus > 0 ? (
                   <View
                     style={[
@@ -578,6 +933,7 @@ export default function AddModal({
                       <MoneyText
                         kurus={sourceWallet.balance_kurus - amountKurus}
                         weight="bold"
+                        forceShow
                         style={[styles.previewVal, { color: c.expense }]}
                       />
                     </View>
@@ -593,13 +949,14 @@ export default function AddModal({
                       <MoneyText
                         kurus={targetWallet.balance_kurus + amountKurus}
                         weight="bold"
+                        forceShow
                         style={[styles.previewVal, { color: c.income }]}
                       />
                     </View>
                   </View>
                 ) : null}
               </View>
-            ) : (
+            ) : !isBillFlow ? (
               <View style={styles.section}>
                 <Text style={[styles.label, { color: c.textSecondary }]}>
                   Cüzdan
@@ -646,54 +1003,6 @@ export default function AddModal({
                             { color: c.textSecondary },
                           ]}
                         />
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-            )}
-
-            {/* Category Grid (Income/Expense only) */}
-            {mode !== 'transfer' ? (
-              <View style={styles.section}>
-                <Text style={[styles.label, { color: c.textSecondary }]}>
-                  Kategori
-                </Text>
-                <View style={styles.catGrid}>
-                  {categories.map((cat) => {
-                    const selected = categoryKey === cat.key;
-                    return (
-                      <Pressable
-                        key={cat.key}
-                        onPress={() => setCategoryKey(cat.key)}
-                        style={[
-                          styles.catChip,
-                          {
-                            backgroundColor: selected
-                              ? mode === 'income'
-                                ? c.incomeSoft
-                                : c.expenseSoft
-                              : c.surface,
-                            borderColor: selected ? activeAccent : c.border,
-                          },
-                        ]}
-                      >
-                        <MaterialCommunityIcons
-                          name={cat.icon}
-                          size={18}
-                          color={selected ? activeAccent : c.textSecondary}
-                        />
-                        <Text
-                          numberOfLines={1}
-                          style={[
-                            styles.catText,
-                            {
-                              color: selected ? c.textPrimary : c.textSecondary,
-                            },
-                          ]}
-                        >
-                          {cat.label}
-                        </Text>
                       </Pressable>
                     );
                   })}
@@ -752,6 +1061,8 @@ export default function AddModal({
                     ? 'Örn. ATM nakit çekim'
                     : mode === 'income'
                     ? 'Örn. Kasım maaşı'
+                    : isBillFlow
+                    ? 'Örn. Kasım ayı faturası'
                     : 'Örn. Haftalık market alışverişi'
                 }
                 placeholderTextColor={c.textMuted}
@@ -794,12 +1105,14 @@ export default function AddModal({
           >
             <Pressable
               onPress={handleSubmit}
-              disabled={submitting || !amountKurus || amountKurus <= 0}
+              disabled={submitting || !amountKurus || amountKurus <= 0 || !billReady}
               style={[
                 styles.submitBtn,
                 {
                   backgroundColor:
-                    !amountKurus || amountKurus <= 0 ? c.border : activeAccent,
+                    !amountKurus || amountKurus <= 0 || !billReady
+                      ? c.border
+                      : activeAccent,
                   opacity: submitting ? 0.65 : 1,
                 },
               ]}
@@ -816,6 +1129,8 @@ export default function AddModal({
                   ? 'Virmanı Kaydet'
                   : mode === 'income'
                   ? 'Geliri Kaydet'
+                  : isBillFlow
+                  ? 'Faturayı Kaydet'
                   : 'Gideri Kaydet'}
               </Text>
             </Pressable>
@@ -1014,6 +1329,61 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.semiBold,
     fontSize: 11,
     textAlign: 'center',
+  },
+  billFlowCard: {
+    borderRadius: RADII.xl,
+    borderWidth: 1.5,
+    padding: SPACING.lg,
+    marginBottom: SPACING.lg,
+  },
+  billStepHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: SPACING.sm,
+  },
+  stepBadge: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepBadgeText: {
+    fontFamily: FONTS.extraBold,
+    fontSize: 12,
+  },
+  billStepTitle: {
+    fontFamily: FONTS.bold,
+    fontSize: 14,
+  },
+  billHint: {
+    fontFamily: FONTS.regular,
+    fontSize: 12,
+    marginTop: SPACING.md,
+  },
+  billStep2Wrap: {
+    marginTop: SPACING.md,
+    paddingTop: SPACING.md,
+    borderTopWidth: 1,
+  },
+  billTypesGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: SPACING.sm,
+  },
+  billTypeChip: {
+    width: '31.3%',
+    borderRadius: RADII.md,
+    borderWidth: 1.5,
+    paddingVertical: 11,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    gap: 5,
+  },
+  billTypeLabel: {
+    fontFamily: FONTS.bold,
+    fontSize: 12,
   },
   dateRow: {
     flexDirection: 'row',

@@ -15,6 +15,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { FONTS, RADII, SPACING, TABULAR_STYLE, getWalletColors } from '../theme';
 import { useTheme } from '../theme/ThemeContext';
 import { useFinance } from '../context/FinanceContext';
+import { BILL_TYPES } from '../constants/categories';
 import {
   formatInputFromKurus,
   parseAmountToKurus,
@@ -36,6 +37,7 @@ export default function QuickPayModal({ visible, quickButton, onClose }) {
 
   const [amountText, setAmountText] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [pendingMethod, setPendingMethod] = useState(null); // { kind: 'wallet' | 'card', item }
 
   useEffect(() => {
     if (visible && quickButton) {
@@ -45,6 +47,7 @@ export default function QuickPayModal({ visible, quickButton, onClose }) {
           : ''
       );
       setSubmitting(false);
+      setPendingMethod(null);
     }
   }, [visible, quickButton]);
 
@@ -56,10 +59,17 @@ export default function QuickPayModal({ visible, quickButton, onClose }) {
   if (!quickButton) return null;
 
   const isTransfer = quickButton.type === 'transfer';
+  const isBillCategory =
+    quickButton.type === 'expense' && quickButton.category_key === 'faturalar';
 
   const handleSelectWallet = async (wallet) => {
     if (!parsedKurus || parsedKurus <= 0) {
       Alert.alert('Tutar Gerekli', 'Lütfen sıfırdan büyük bir tutar giriniz.');
+      return;
+    }
+
+    if (isBillCategory) {
+      setPendingMethod({ kind: 'wallet', item: wallet });
       return;
     }
 
@@ -104,6 +114,12 @@ export default function QuickPayModal({ visible, quickButton, onClose }) {
       Alert.alert('Tutar Gerekli', 'Lütfen sıfırdan büyük bir tutar giriniz.');
       return;
     }
+
+    if (isBillCategory) {
+      setPendingMethod({ kind: 'card', item: card });
+      return;
+    }
+
     setSubmitting(true);
     try {
       await createCardPurchase({
@@ -117,6 +133,39 @@ export default function QuickPayModal({ visible, quickButton, onClose }) {
       onClose();
     } catch (err) {
       Alert.alert('Hata', err.message || 'Kart harcaması kaydedilemedi.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleConfirmBillType = async (billItem) => {
+    if (!pendingMethod || !parsedKurus || parsedKurus <= 0) return;
+    setSubmitting(true);
+    try {
+      const billTitle = `${billItem.label} Faturası`;
+      if (pendingMethod.kind === 'card') {
+        await createCardPurchase({
+          cardId: pendingMethod.item.id,
+          title: billTitle,
+          categoryKey: 'faturalar',
+          billType: billItem.key,
+          totalAmountKurus: parsedKurus,
+          installmentCount: 1,
+          purchaseDate: new Date().toISOString(),
+        });
+      } else {
+        await createIncomeOrExpense({
+          type: 'expense',
+          walletId: pendingMethod.item.id,
+          amountKurus: parsedKurus,
+          categoryKey: 'faturalar',
+          billType: billItem.key,
+          title: billTitle,
+        });
+      }
+      onClose();
+    } catch (err) {
+      Alert.alert('Hata', err.message || 'Fatura kaydedilemedi.');
     } finally {
       setSubmitting(false);
     }
@@ -157,7 +206,9 @@ export default function QuickPayModal({ visible, quickButton, onClose }) {
                   {quickButton.label}
                 </Text>
                 <Text style={[styles.subtitle, { color: c.textSecondary }]}>
-                  Ödeme yöntemini seçin
+                  {pendingMethod
+                    ? `Ödeme: ${pendingMethod.item.name} · Ne faturası?`
+                    : 'Ödeme yöntemini seçin'}
                 </Text>
               </View>
             </View>
@@ -197,95 +248,151 @@ export default function QuickPayModal({ visible, quickButton, onClose }) {
             />
           </View>
 
-          <ScrollView style={styles.listScroll} showsVerticalScrollIndicator={false}>
-            <Text style={[styles.groupLabel, { color: c.textMuted }]}>
-              CÜZDANLAR
-            </Text>
-            {wallets.map((w) => {
-              const pal = getWalletColors(theme, w.color_key);
-              return (
-                <Pressable
-                  key={`w-${w.id}`}
-                  disabled={submitting}
-                  onPress={() => handleSelectWallet(w)}
-                  style={({ pressed }) => [
-                    styles.methodRow,
-                    {
-                      backgroundColor: c.surfaceElevated,
-                      borderColor: c.borderSubtle,
-                      opacity: pressed ? 0.8 : 1,
-                    },
-                  ]}
-                >
-                  <View style={styles.methodLeft}>
-                    <MaterialCommunityIcons
-                      name={w.icon}
-                      size={18}
-                      color={pal.color}
-                    />
-                    <Text style={[styles.methodName, { color: c.textPrimary }]}>
-                      {w.name}
-                    </Text>
-                  </View>
-                  <MoneyText
-                    kurus={w.balance_kurus}
-                    weight="bold"
-                    style={[styles.methodBal, { color: c.textSecondary }]}
-                  />
-                </Pressable>
-              );
-            })}
-
-            {quickButton.type === 'expense' && creditCards.length > 0 ? (
-              <>
-                <Text
-                  style={[
-                    styles.groupLabel,
-                    { color: c.textMuted, marginTop: SPACING.sm },
-                  ]}
-                >
-                  KREDİ KARTLARI (TEK ÇEKİM)
+          {pendingMethod ? (
+            <View>
+              <View style={styles.billStepRow}>
+                <Text style={[styles.groupLabel, { color: c.textMuted }]}>
+                  NE FATURASI?
                 </Text>
-                {creditCards.map((card) => {
-                  const summary = cardSummaryMap[card.id];
-                  const pal = getWalletColors(theme, card.color_key);
+                <Pressable
+                  onPress={() => setPendingMethod(null)}
+                  hitSlop={6}
+                >
+                  <Text style={[styles.backLink, { color: c.primary }]}>
+                    ← Ödeme Yöntemini Değiştir
+                  </Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.billGrid}>
+                {BILL_TYPES.map((bt) => {
+                  const pal = getWalletColors(theme, bt.colorKey);
                   return (
                     <Pressable
-                      key={`c-${card.id}`}
+                      key={bt.key}
                       disabled={submitting}
-                      onPress={() => handleSelectCard(card)}
+                      onPress={() => handleConfirmBillType(bt)}
                       style={({ pressed }) => [
-                        styles.methodRow,
+                        styles.billTile,
                         {
                           backgroundColor: c.surfaceElevated,
-                          borderColor: c.borderSubtle,
+                          borderColor: pal.color,
                           opacity: pressed ? 0.8 : 1,
                         },
                       ]}
                     >
-                      <View style={styles.methodLeft}>
-                        <MaterialCommunityIcons
-                          name="credit-card-outline"
-                          size={18}
-                          color={pal.color}
-                        />
-                        <Text
-                          style={[styles.methodName, { color: c.textPrimary }]}
-                        >
-                          {card.name}
-                        </Text>
-                      </View>
-                      <MoneyText
-                        kurus={summary?.availableLimitKurus ?? card.credit_limit_kurus}
-                        weight="bold"
-                        style={[styles.methodBal, { color: c.safe }]}
+                      <MaterialCommunityIcons
+                        name={bt.icon}
+                        size={20}
+                        color={pal.color}
                       />
+                      <Text
+                        style={[styles.billTileText, { color: c.textPrimary }]}
+                      >
+                        {bt.label}
+                      </Text>
                     </Pressable>
                   );
                 })}
-              </>
-            ) : null}
-          </ScrollView>
+              </View>
+            </View>
+          ) : (
+            <ScrollView
+              style={styles.listScroll}
+              showsVerticalScrollIndicator={false}
+            >
+              <Text style={[styles.groupLabel, { color: c.textMuted }]}>
+                CÜZDANLAR
+              </Text>
+              {wallets.map((w) => {
+                const pal = getWalletColors(theme, w.color_key);
+                return (
+                  <Pressable
+                    key={`w-${w.id}`}
+                    disabled={submitting}
+                    onPress={() => handleSelectWallet(w)}
+                    style={({ pressed }) => [
+                      styles.methodRow,
+                      {
+                        backgroundColor: c.surfaceElevated,
+                        borderColor: c.borderSubtle,
+                        opacity: pressed ? 0.8 : 1,
+                      },
+                    ]}
+                  >
+                    <View style={styles.methodLeft}>
+                      <MaterialCommunityIcons
+                        name={w.icon}
+                        size={18}
+                        color={pal.color}
+                      />
+                      <Text style={[styles.methodName, { color: c.textPrimary }]}>
+                        {w.name}
+                      </Text>
+                    </View>
+                    <MoneyText
+                      kurus={w.balance_kurus}
+                      weight="bold"
+                      style={[styles.methodBal, { color: c.textSecondary }]}
+                    />
+                  </Pressable>
+                );
+              })}
+
+              {quickButton.type === 'expense' && creditCards.length > 0 ? (
+                <>
+                  <Text
+                    style={[
+                      styles.groupLabel,
+                      { color: c.textMuted, marginTop: SPACING.sm },
+                    ]}
+                  >
+                    KREDİ KARTLARI (TEK ÇEKİM)
+                  </Text>
+                  {creditCards.map((card) => {
+                    const summary = cardSummaryMap[card.id];
+                    const pal = getWalletColors(theme, card.color_key);
+                    return (
+                      <Pressable
+                        key={`c-${card.id}`}
+                        disabled={submitting}
+                        onPress={() => handleSelectCard(card)}
+                        style={({ pressed }) => [
+                          styles.methodRow,
+                          {
+                            backgroundColor: c.surfaceElevated,
+                            borderColor: c.borderSubtle,
+                            opacity: pressed ? 0.8 : 1,
+                          },
+                        ]}
+                      >
+                        <View style={styles.methodLeft}>
+                          <MaterialCommunityIcons
+                            name="credit-card-outline"
+                            size={18}
+                            color={pal.color}
+                          />
+                          <Text
+                            style={[styles.methodName, { color: c.textPrimary }]}
+                          >
+                            {card.name}
+                          </Text>
+                        </View>
+                        <MoneyText
+                          kurus={
+                            summary?.availableLimitKurus ??
+                            card.credit_limit_kurus
+                          }
+                          weight="bold"
+                          style={[styles.methodBal, { color: c.safe }]}
+                        />
+                      </Pressable>
+                    );
+                  })}
+                </>
+              ) : null}
+            </ScrollView>
+          )}
         </View>
       </KeyboardAvoidingView>
     </Modal>
@@ -302,7 +409,7 @@ const styles = StyleSheet.create({
     borderRadius: RADII.xl,
     borderWidth: 1,
     padding: SPACING.xl,
-    maxHeight: '80%',
+    maxHeight: '82%',
   },
   header: {
     flexDirection: 'row',
@@ -314,6 +421,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.md,
+    flex: 1,
   },
   iconBox: {
     width: 40,
@@ -387,5 +495,33 @@ const styles = StyleSheet.create({
   },
   methodBal: {
     fontSize: 13,
+  },
+  billStepRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: SPACING.sm,
+  },
+  backLink: {
+    fontFamily: FONTS.bold,
+    fontSize: 11,
+  },
+  billGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: SPACING.sm,
+  },
+  billTile: {
+    width: '31.2%',
+    borderRadius: RADII.md,
+    borderWidth: 1.5,
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    gap: 6,
+  },
+  billTileText: {
+    fontFamily: FONTS.bold,
+    fontSize: 12,
   },
 });

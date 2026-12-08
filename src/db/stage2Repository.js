@@ -1,6 +1,7 @@
 import { getDatabase, seedDefaultQuickButtons } from './database';
 import { buildInstallmentSchedule } from '../utils/billing';
 import { DEFAULT_NOTIFY_PREFS } from '../notify/planner';
+import { BILL_TYPES, inferBillType } from '../constants/categories';
 
 /* ---------------- Credit Cards & Installments ---------------- */
 
@@ -82,6 +83,7 @@ export async function addCardPurchase({
   cardId,
   title,
   categoryKey = 'diger',
+  billType = '',
   totalAmountKurus,
   installmentCount = 1,
   purchaseDate,
@@ -94,6 +96,7 @@ export async function addCardPurchase({
   const txDate = purchaseDate || new Date().toISOString();
   const cleanTitle = (title || '').trim() || 'Kart Harcaması';
   const cleanNote = (note || '').trim();
+  const cleanBillType = (billType || '').trim();
   const count = Math.min(36, Math.max(1, Math.round(installmentCount)));
 
   await db.withExclusiveTransactionAsync(async (txn) => {
@@ -107,9 +110,18 @@ export async function addCardPurchase({
 
     const insertRes = await txn.runAsync(
       `INSERT INTO card_transactions
-        (card_id, title, category_key, total_amount_kurus, installment_count, purchase_date, note)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [cardId, cleanTitle, categoryKey, totalAmountKurus, count, txDate, cleanNote]
+        (card_id, title, category_key, bill_type, total_amount_kurus, installment_count, purchase_date, note)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        cardId,
+        cleanTitle,
+        categoryKey,
+        cleanBillType,
+        totalAmountKurus,
+        count,
+        txDate,
+        cleanNote,
+      ]
     );
 
     const cardTxId = insertRes.lastInsertRowId;
@@ -810,13 +822,85 @@ export async function getPeriodReport(periodKey = 'this_month') {
       [mStart.toISOString(), mEnd.toISOString()]
     );
 
+    const mBillWallet = await db.getFirstAsync(
+      `SELECT COALESCE(SUM(amount_kurus), 0) AS bill_exp
+       FROM transactions
+       WHERE type = 'expense' AND category_key = 'faturalar'
+         AND transaction_date >= ? AND transaction_date < ?`,
+      [mStart.toISOString(), mEnd.toISOString()]
+    );
+
+    const mBillCard = await db.getFirstAsync(
+      `SELECT COALESCE(SUM(total_amount_kurus), 0) AS bill_card_exp
+       FROM card_transactions
+       WHERE category_key = 'faturalar'
+         AND purchase_date >= ? AND purchase_date < ?`,
+      [mStart.toISOString(), mEnd.toISOString()]
+    );
+
     monthlyTrend.push({
       key: `${mStart.getFullYear()}-${mStart.getMonth() + 1}`,
       label: monthNamesShort[mStart.getMonth()],
       incomeKurus: mLedger?.inc || 0,
       expenseKurus: (mLedger?.exp || 0) + (mCard?.card_exp || 0),
+      billKurus: (mBillWallet?.bill_exp || 0) + (mBillCard?.bill_card_exp || 0),
     });
   }
+
+  // Seçili dönem fatura kırılımı (Su, Elektrik, Doğalgaz, Telefon, İnternet)
+  const walletBillRows = await db.getAllAsync(
+    `SELECT amount_kurus, bill_type, title, note
+     FROM transactions
+     WHERE type = 'expense'
+       AND category_key = 'faturalar'
+       AND transaction_date >= ? AND transaction_date < ?`,
+    [startIso, endIso]
+  );
+
+  const cardBillRows = await db.getAllAsync(
+    `SELECT total_amount_kurus AS amount_kurus, bill_type, title, note
+     FROM card_transactions
+     WHERE category_key = 'faturalar'
+       AND purchase_date >= ? AND purchase_date < ?`,
+    [startIso, endIso]
+  );
+
+  const billMap = {};
+  for (const bt of BILL_TYPES) {
+    billMap[bt.key] = {
+      ...bt,
+      totalKurus: 0,
+      count: 0,
+    };
+  }
+
+  let totalBillsKurus = 0;
+  let otherBillsKurus = 0;
+
+  for (const row of [...walletBillRows, ...cardBillRows]) {
+    const amt = row.amount_kurus || 0;
+    totalBillsKurus += amt;
+    const inferred = inferBillType(row.bill_type, row.title, row.note);
+    if (inferred && billMap[inferred]) {
+      billMap[inferred].totalKurus += amt;
+      billMap[inferred].count += 1;
+    } else {
+      otherBillsKurus += amt;
+    }
+  }
+
+  const billItems = BILL_TYPES.map((bt) => {
+    const entry = billMap[bt.key];
+    return {
+      ...entry,
+      sharePct:
+        totalBillsKurus > 0
+          ? Math.round((entry.totalKurus / totalBillsKurus) * 100)
+          : 0,
+    };
+  });
+
+  const paidTypesCount = billItems.filter((item) => item.totalKurus > 0).length;
 
   return {
     incomeKurus,
@@ -826,6 +910,17 @@ export async function getPeriodReport(periodKey = 'this_month') {
     dailyAvgExpenseKurus,
     categories,
     monthlyTrend,
+    bills: {
+      totalKurus: totalBillsKurus,
+      otherBillsKurus,
+      paidTypesCount,
+      items: billItems,
+      monthlyTrend: monthlyTrend.map((m) => ({
+        key: m.key,
+        label: m.label,
+        totalKurus: m.billKurus,
+      })),
+    },
   };
 }
 
@@ -841,15 +936,13 @@ export async function resetAllAppData() {
     await txn.runAsync('DELETE FROM quick_buttons');
 
     await txn.runAsync(
-      "UPDATE wallets SET balance_kurus = 0, scope = 'shared', updated_at = datetime('now')"
+      "UPDATE wallets SET balance_kurus = 0, scope = 'shared', include_in_net_worth = CASE WHEN slug = 'meal_card' OR type = 'meal_card' THEN 0 ELSE 1 END, updated_at = datetime('now')"
     );
 
     const resetSettings = [
       ['monthly_budget_limit_kurus', '2500000'],
       ['savings_goal_kurus', '5000000'],
       ['hide_balances', '0'],
-      ['habit_streak', '0'],
-      ['last_habit_yes_date', ''],
       ['notify_prefs', JSON.stringify(DEFAULT_NOTIFY_PREFS)],
       ['quick_buttons_seeded', '1'],
     ];
